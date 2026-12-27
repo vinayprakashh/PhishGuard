@@ -49,3 +49,16 @@ def test_fastapi_endpoints():
     data = resp.json()
     assert data["verdict"] == "phishing"
     assert len(data["highlights"]) >= 2
+
+
+def test_lookalike_homoglyph_and_image_fallback():
+    res = analyze_message("Login at https://paypa1-secure.com/verify", channel="email", use_llm=False)
+    assert res.risk_score >= 40
+    assert any(h["category"] == "Brand Impersonation URL" for h in res.highlights)
+
+    img_resp = client.post(
+        "/api/analyze-image",
+        json={"image_base64": "aGVsbG8=", "mime_type": "image/png", "channel": "sms"},
+    )
+    assert img_resp.status_code == 200
+    assert "needs_client_ocr" in img_resp.json()

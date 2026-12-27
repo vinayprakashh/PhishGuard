@@ -160,19 +160,31 @@ def _analyze_url(url: str, start: int, end: int, full_text: str) -> tuple[int, O
         category = "High-Risk Domain TLD"
         reasons.append("Uses a cheap/high-abuse top-level domain often seen in phishing.")
 
-    # 6. Brand impersonation in non-official domain
+    # 6. Brand impersonation & homoglyph lookalikes in non-official domain
+    norm_host = host.replace("0", "o").replace("1", "l").replace("rn", "m")
     for brand in IMPERSONATED_BRANDS:
-        if brand in host and reg_domain not in SAFE_OFFICIAL_DOMAINS:
-            score += 40
+        if (brand in host or brand in norm_host) and reg_domain not in SAFE_OFFICIAL_DOMAINS:
+            score += 42
             severity = "high"
             category = "Brand Impersonation URL"
-            reasons.append(f"Mentions '{brand}' in an unofficial domain ({host}).")
+            reasons.append(f"Impersonates '{brand}' using an unofficial or lookalike domain ({host}).")
             break
 
-    # 7. HTTP (unencrypted) with login/verify keywords
+    # 7. '@' credential/redirect obfuscation in URL
+    if "@" in url:
+        score += 35
+        severity = "high"
+        category = "URL Redirect Trick"
+        reasons.append("Uses '@' in the URL to mask the real destination domain.")
+
+    # 8. HTTP (unencrypted) with login/verify keywords
     if normalized.startswith("http://") and any(k in path_query for k in ("login", "verify", "signin", "kyc", "bank")):
         score += 20
         reasons.append("Unencrypted HTTP link asking for sensitive verification.")
+
+    # 9. Legitimate official domain dampening (reduces false positives on real alerts)
+    if reg_domain in SAFE_OFFICIAL_DOMAINS and score == 0:
+        return 0, None
 
     if score > 0:
         return score, HighlightSpan(
@@ -347,3 +359,102 @@ def analyze_message(
         engine_used=engine_used,
         latency_ms=latency_ms,
     )
+
+
+def analyze_screenshot(
+    image_bytes: bytes,
+    mime_type: str = "image/png",
+    channel: str = "sms",
+    api_key_override: Optional[str] = None,
+) -> dict:
+    """Analyze a pasted/uploaded message screenshot using Gemini Vision + heuristic span highlighting."""
+    t0 = time.perf_counter()
+    api_key = (api_key_override or os.getenv("GEMINI_API_KEY", "")).strip()
+
+    if not HAS_GENAI or not api_key:
+        return {
+            "needs_client_ocr": True,
+            "extracted_text": "",
+            "verdict": "suspicious",
+            "risk_score": 0,
+            "attack_type": "Needs OCR",
+            "summary": "Gemini API key not configured on server; falling back to browser OCR.",
+            "recommended_action": "Running local browser OCR on your screenshot...",
+            "highlights": [],
+            "urls_found": [],
+            "engine_used": "client-ocr-fallback",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
+You are VerifyPoint, an expert mobile cybersecurity threat analyst.
+Inspect this screenshot of a {channel} message/email/chat:
+1. Transcribe the exact visible message text (including sender header and any URLs) into "extracted_text".
+2. Classify whether it is "safe", "suspicious", or "phishing" with a "risk_score" from 0 to 100.
+3. Do NOT blindly trust docs.google.com, drive.google.com, forms.gle, or forms.office.com if they ask for passwords, OTP, KYC, or payments.
+
+Respond ONLY with valid JSON:
+{{
+  "extracted_text": "<transcribed text from screenshot>",
+  "verdict": "safe" | "suspicious" | "phishing",
+  "risk_score": <integer 0-100>,
+  "attack_type": "<short label>",
+  "summary": "<1 concise sentence explaining why>",
+  "recommended_action": "<1 short actionable tip>"
+}}
+"""
+    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    prompt,
+                ],
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            raw = (response.text or "").strip()
+            if raw.startswith("```"):
+                raw = re.sub(r"^```(?:json)?\s*", "", raw)
+                raw = re.sub(r"\s*```$", "", raw)
+            data = json.loads(raw)
+            extracted = str(data.get("extracted_text", "")).strip()
+            h_score, highlights, urls_found, h_attack = heuristic_analyze(extracted)
+            llm_score = int(data.get("risk_score", h_score))
+            final_score = max(h_score, llm_score) if h_score >= 40 else llm_score
+            verdict = data.get("verdict", "safe")
+            if final_score >= 65:
+                verdict = "phishing"
+            elif final_score >= 30 and verdict == "safe":
+                verdict = "suspicious"
+
+            return {
+                "needs_client_ocr": False,
+                "extracted_text": extracted,
+                "verdict": verdict,
+                "risk_score": final_score,
+                "attack_type": data.get("attack_type") or h_attack,
+                "summary": data.get("summary") or "Screenshot analyzed with Gemini Vision.",
+                "recommended_action": data.get("recommended_action") or "Verify before clicking any link.",
+                "highlights": [asdict(h) for h in sorted(highlights, key=lambda x: x.start)],
+                "urls_found": urls_found,
+                "engine_used": f"vision ({model_name} + heuristic)",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except Exception:
+            continue
+
+    return {
+        "needs_client_ocr": True,
+        "extracted_text": "",
+        "verdict": "suspicious",
+        "risk_score": 0,
+        "attack_type": "Vision Fallback",
+        "summary": "Vision model unavailable; using browser OCR.",
+        "recommended_action": "Running local browser OCR...",
+        "highlights": [],
+        "urls_found": [],
+        "engine_used": "client-ocr-fallback",
+        "latency_ms": int((time.perf_counter() - t0) * 1000),
+    }

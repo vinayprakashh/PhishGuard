@@ -1,17 +1,18 @@
+import base64
 from typing import List, Optional
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from detector import analyze_message
+from detector import analyze_message, analyze_screenshot
 
 load_dotenv()
 
 app = FastAPI(
-    title="PhishGuard Zero-Shot API",
-    description="Grammarly-like real-time phishing & scam detection API for SMS, Email, and Chat.",
-    version="1.0.0",
+    title="VerifyPoint Zero-Shot API",
+    description="Grammarly-like real-time phishing & scam detection API for SMS, Email, Chat, and Screenshots.",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -35,9 +36,37 @@ class BatchAnalyzeRequest(BaseModel):
     items: List[AnalyzeRequest]
 
 
+class ImageAnalyzeRequest(BaseModel):
+    image_base64: str = Field(..., description="Base64-encoded screenshot image (with or without data URL prefix)")
+    mime_type: str = Field(default="image/png", description="image/png | image/jpeg | image/webp")
+    channel: str = Field(default="sms", description="sms | email | whatsapp | url")
+    api_key: Optional[str] = Field(default=None, description="Optional user-supplied Gemini API key")
+
+
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "service": "PhishGuard Zero-Shot API"}
+    return {"status": "ok", "service": "VerifyPoint Zero-Shot API"}
+
+
+@app.post("/api/analyze-image")
+def analyze_image_endpoint(req: ImageAnalyzeRequest):
+    raw_b64 = req.image_base64.strip()
+    mime_type = req.mime_type
+    if raw_b64.startswith("data:") and "," in raw_b64:
+        header, raw_b64 = raw_b64.split(",", 1)
+        if ";" in header:
+            mime_type = header[5:].split(";")[0] or mime_type
+    try:
+        image_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 image payload")
+
+    return analyze_screenshot(
+        image_bytes=image_bytes,
+        mime_type=mime_type,
+        channel=req.channel,
+        api_key_override=req.api_key,
+    )
 
 
 @app.post("/api/analyze")

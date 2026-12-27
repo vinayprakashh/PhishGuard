@@ -118,14 +118,21 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
         category = 'High-Risk Domain TLD';
         reasons.push('Uses a high-abuse top-level domain common in phishing.');
       }
+      const normHost = host.replace(/0/g, 'o').replace(/1/g, 'l').replace(/rn/g, 'm');
       for (const b of BRANDS) {
-        if (host.includes(b) && !SAFE_DOMAINS.has(regDomain)) {
-          urlPts += 40;
+        if ((host.includes(b) || normHost.includes(b)) && !SAFE_DOMAINS.has(regDomain)) {
+          urlPts += 42;
           severity = 'high';
           category = 'Brand Impersonation URL';
-          reasons.push(`Mentions '${b}' inside an unofficial domain (${host}).`);
+          reasons.push(`Impersonates '${b}' using an unofficial or lookalike domain (${host}).`);
           break;
         }
+      }
+      if (url.includes('@')) {
+        urlPts += 35;
+        severity = 'high';
+        category = 'URL Redirect Trick';
+        reasons.push("Uses '@' in the URL to disguise the real destination.");
       }
 
       if (urlPts > 0) {
@@ -226,6 +233,80 @@ export async function analyzeWithBackendOrLocal(
     }
   }
   return onDeviceAnalyze(text);
+}
+
+export interface ScreenshotAnalysisResult extends AnalysisResult {
+  extracted_text: string;
+}
+
+async function runBrowserOcr(dataUrl: string): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  const w = window as any;
+  if (!w.Tesseract) {
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Failed to load OCR engine'));
+      document.head.appendChild(script);
+    });
+  }
+  const result = await w.Tesseract.recognize(dataUrl, 'eng');
+  return (result?.data?.text || '').trim();
+}
+
+export async function analyzeScreenshot(
+  dataUrl: string,
+  mimeType: string,
+  channel: Channel,
+  backendUrl: string,
+  apiKey?: string
+): Promise<ScreenshotAnalysisResult> {
+  const cleanUrl = backendUrl.trim().replace(/\/+$/, '');
+  if (cleanUrl) {
+    try {
+      const res = await fetch(`${cleanUrl}/api/analyze-image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_base64: dataUrl,
+          mime_type: mimeType,
+          channel,
+          api_key: apiKey || undefined,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (!data.needs_client_ocr && data.extracted_text) {
+          return data as ScreenshotAnalysisResult;
+        }
+      }
+    } catch {
+      // Fall through to browser OCR
+    }
+  }
+
+  const extracted = await runBrowserOcr(dataUrl);
+  if (!extracted) {
+    return {
+      extracted_text: '',
+      verdict: 'suspicious',
+      risk_score: 0,
+      attack_type: 'No Text Found',
+      summary: 'Could not read text from this screenshot. Try a clearer crop or paste the text directly.',
+      recommended_action: 'Crop closer to the message or copy-paste the text.',
+      highlights: [],
+      urls_found: [],
+      engine_used: 'browser-ocr',
+      latency_ms: 0,
+    };
+  }
+  const analysis = await analyzeWithBackendOrLocal(extracted, channel, backendUrl, apiKey);
+  return {
+    ...analysis,
+    extracted_text: extracted,
+    engine_used: `${analysis.engine_used} + browser-ocr`,
+  };
 }
 
 export const DEMO_MESSAGES: Array<{ channel: Channel; sender: string; text: string }> = [

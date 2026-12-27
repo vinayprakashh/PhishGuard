@@ -1,7 +1,7 @@
 {
-  "short_name": "PhishGuard",
-  "name": "PhishGuard — Real-Time Scam & Phishing Shield",
-  "description": "Grammarly-like real-time phishing & scam detector for SMS, Email, WhatsApp, and URLs.",
+  "short_name": "VerifyPoint",
+  "name": "VerifyPoint — Real-Time Scam & Phishing Detector",
+  "description": "Paste a message screenshot or copied text to get an instant, accurate phishing score and Grammarly-style threat highlights.",
   "icons": [
     {
       "src": "/favicon.ico",

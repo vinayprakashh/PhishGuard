@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "PhishGuard",
-    "slug": "phishguard",
+    "name": "VerifyPoint",
+    "slug": "verifypoint",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -22,8 +22,8 @@
       "bundler": "metro",
       "output": "single",
       "favicon": "./assets/favicon.png",
-      "name": "PhishGuard",
-      "shortName": "PhishGuard",
+      "name": "VerifyPoint",
+      "shortName": "VerifyPoint",
       "display": "standalone",
       "themeColor": "#0F172A",
       "backgroundColor": "#F1F5F9"
