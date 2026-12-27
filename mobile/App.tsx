@@ -49,6 +49,11 @@ export default function App() {
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
   const [scanningImage, setScanningImage] = useState(false);
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+  const [autoClipboardGuard, setAutoClipboardGuard] = useState(false);
+  const lastClipRef = useRef<string>('');
 
   const [feed, setFeed] = useState<FeedItem[]>(() =>
     DEMO_MESSAGES.map((m, i) => ({
@@ -75,6 +80,28 @@ export default function App() {
       link.rel = 'manifest';
       link.href = '/manifest.json';
       document.head.appendChild(link);
+    }
+    if (!document.querySelector('link[rel="apple-touch-icon"]')) {
+      const appleIcon = document.createElement('link');
+      appleIcon.rel = 'apple-touch-icon';
+      appleIcon.href = '/icon-512.png';
+      document.head.appendChild(appleIcon);
+    }
+    const existingIcon = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (existingIcon) {
+      existingIcon.href = '/icon-192.png';
+    }
+
+    // Handle Android Share Target (?text=...&url=...&title=...)
+    const params = new URLSearchParams(window.location.search);
+    const sharedParts = [params.get('title'), params.get('text'), params.get('url')]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (sharedParts) {
+      setScannerText(sharedParts);
+      setActiveTab('scan');
+      window.history.replaceState({}, '', '/');
     }
     if (!document.getElementById('vp-mobile-css')) {
       const style = document.createElement('style');
@@ -183,6 +210,53 @@ export default function App() {
     }
   };
 
+  const requestNotifPermission = async () => {
+    if (typeof Notification === 'undefined') return;
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      new Notification('VerifyPoint Shield Active', {
+        body: 'You will receive alerts when phishing or scam messages are detected.',
+        icon: '/icon-192.png',
+      });
+    }
+  };
+
+  // Auto-check clipboard when returning to VerifyPoint if user enabled permission
+  useEffect(() => {
+    if (!autoClipboardGuard || typeof document === 'undefined') return;
+    const checkOnFocus = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!navigator.clipboard?.readText) return;
+      try {
+        const clip = (await navigator.clipboard.readText()).trim();
+        if (clip && clip !== lastClipRef.current && clip.length >= 10) {
+          lastClipRef.current = clip;
+          const res = onDeviceAnalyze(clip);
+          if (res.verdict !== 'safe') {
+            setScannerText(clip);
+            setScannerResult(res);
+            setActiveTab('scan');
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(`VerifyPoint: ${res.verdict.toUpperCase()} (${res.risk_score}/100)`, {
+                body: res.summary,
+                icon: '/icon-192.png',
+              });
+            }
+          }
+        }
+      } catch {
+        // Clipboard permission denied or not focused
+      }
+    };
+    document.addEventListener('visibilitychange', checkOnFocus);
+    window.addEventListener('focus', checkOnFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', checkOnFocus);
+      window.removeEventListener('focus', checkOnFocus);
+    };
+  }, [autoClipboardGuard]);
+
   const triggerLiveAlertTest = async () => {
     const sample = DEMO_MESSAGES[Math.floor(Math.random() * 3)];
     const analysis = await analyzeWithBackendOrLocal(sample.text, sample.channel, backendUrl, geminiKey);
@@ -197,6 +271,12 @@ export default function App() {
     setFeed((prev) => [newItem, ...prev]);
     if (guardEnabled && analysis.verdict !== 'safe') {
       setActiveAlert(newItem);
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(`VerifyPoint Alert (${analysis.risk_score}/100)`, {
+          body: `${sample.sender}: ${analysis.summary}`,
+          icon: '/icon-192.png',
+        });
+      }
     }
   };
 
@@ -452,6 +532,32 @@ export default function App() {
 
           {activeTab === 'setup' && (
             <View>
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Message &amp; Alert Permissions</Text>
+                <Text style={styles.helperText}>
+                  Allow alerts &amp; clipboard access so VerifyPoint can warn you right away when you copy a suspicious message, or use Android Share → VerifyPoint from SMS/WhatsApp.
+                </Text>
+                <View style={styles.actionBar}>
+                  <TouchableOpacity style={styles.primaryBtn} onPress={requestNotifPermission}>
+                    <Text style={styles.primaryBtnText}>
+                      {notifPermission === 'granted' ? 'Alerts Allowed ✓' : 'Allow Alert Notifications'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={autoClipboardGuard ? styles.primaryBtn : styles.secondaryBtn}
+                    onPress={async () => {
+                      const next = !autoClipboardGuard;
+                      setAutoClipboardGuard(next);
+                      if (next) await pasteFromClipboard();
+                    }}
+                  >
+                    <Text style={autoClipboardGuard ? styles.primaryBtnText : styles.secondaryBtnText}>
+                      {autoClipboardGuard ? 'Auto-Clipboard ON ✓' : 'Enable Auto-Clipboard'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Install on Phone</Text>
                 <Text style={styles.helperText}>
