@@ -21,11 +21,22 @@ import { AnalysisResult, Channel, FeedItem } from './src/types';
 
 type Tab = 'guard' | 'scanner' | 'history' | 'setup';
 
+function getDefaultBackendUrl(): string {
+  if (typeof window !== 'undefined' && window.location) {
+    const host = window.location.hostname;
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      return window.location.origin;
+    }
+  }
+  return 'http://localhost:8000';
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('guard');
   const [guardEnabled, setGuardEnabled] = useState(true);
-  const [backendUrl, setBackendUrl] = useState('http://localhost:8000');
+  const [backendUrl, setBackendUrl] = useState(getDefaultBackendUrl);
   const [geminiKey, setGeminiKey] = useState('');
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
 
   const [feed, setFeed] = useState<FeedItem[]>(() =>
     DEMO_MESSAGES.map((m, i) => ({
@@ -45,6 +56,33 @@ export default function App() {
     onDeviceAnalyze(DEMO_MESSAGES[0].text)
   );
   const [historyFilter, setHistoryFilter] = useState<'all' | 'phishing' | 'suspicious' | 'safe'>('all');
+
+  // Register PWA service worker, manifest link, and capture Android/Chrome install prompt
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (!document.querySelector('link[rel="manifest"]')) {
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = '/manifest.json';
+      document.head.appendChild(link);
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    const handler = (e: any) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  const triggerPwaInstall = async () => {
+    if (!installPromptEvent) return;
+    installPromptEvent.prompt();
+    await installPromptEvent.userChoice;
+    setInstallPromptEvent(null);
+  };
 
   // Real-time Grammarly-style debounced scanning as the user types/pastes
   useEffect(() => {
@@ -357,6 +395,20 @@ export default function App() {
             </View>
 
             <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Install on Mobile (PWA)</Text>
+              <Text style={styles.helperText}>
+                You can install PhishGuard directly on your phone from your mobile browser:{'\n'}
+                • Android (Chrome): Tap the browser menu (⋮) → "Install app" or "Add to Home screen".{'\n'}
+                • iPhone (Safari): Tap Share → "Add to Home Screen".
+              </Text>
+              {installPromptEvent && (
+                <TouchableOpacity style={styles.installBtn} onPress={triggerPwaInstall}>
+                  <Text style={styles.installBtnText}>Install PhishGuard App Now</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.card}>
               <Text style={styles.sectionTitle}>Android System-Wide Guard Setup</Text>
               <Text style={styles.helperText}>
                 1. Build with Expo Dev Client / EAS using the Kotlin services in `android-native/`.{'\n'}
@@ -517,6 +569,15 @@ const styles = StyleSheet.create({
     fontSize: 14,
     backgroundColor: '#F8FAFC',
   },
+  installBtn: {
+    backgroundColor: '#0F172A',
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  installBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   tabBar: {
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',

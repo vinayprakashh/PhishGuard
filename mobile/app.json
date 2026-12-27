@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "mobile",
-    "slug": "mobile",
+    "name": "PhishGuard",
+    "slug": "phishguard",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -19,7 +19,14 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "PhishGuard",
+      "shortName": "PhishGuard",
+      "display": "standalone",
+      "themeColor": "#0F172A",
+      "backgroundColor": "#F1F5F9"
     }
   }
 }

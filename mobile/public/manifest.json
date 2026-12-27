@@ -1,0 +1,18 @@
+{
+  "short_name": "PhishGuard",
+  "name": "PhishGuard — Real-Time Scam & Phishing Shield",
+  "description": "Grammarly-like real-time phishing & scam detector for SMS, Email, WhatsApp, and URLs.",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "48x48",
+      "type": "image/x-icon"
+    }
+  ],
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0F172A",
+  "background_color": "#F1F5F9"
+}
