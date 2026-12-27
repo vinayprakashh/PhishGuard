@@ -1,10 +1,21 @@
 {
-  "version": 2,
-  "buildCommand": "cd mobile && npm install && npx expo export --platform web",
-  "outputDirectory": "mobile/dist",
+  "services": {
+    "frontend": {
+      "root": "mobile",
+      "buildCommand": "npx expo export --platform web",
+      "outputDirectory": "dist",
+      "rewrites": [
+        { "source": "/(.*)", "destination": "/index.html" }
+      ]
+    },
+    "backend": {
+      "root": "backend",
+      "entrypoint": "main:app"
+    }
+  },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/health", "destination": "/api/index" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/health", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
   ]
 }
