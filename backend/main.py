@@ -1,4 +1,5 @@
 import base64
+import os
 from typing import List, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -12,12 +13,15 @@ load_dotenv()
 app = FastAPI(
     title="VerifyPoint Zero-Shot API",
     description="Grammarly-like real-time phishing & scam detection API for SMS, Email, Chat, and Screenshots.",
-    version="1.1.0",
+    version="1.2.0",
 )
+
+allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "*").strip()
+allowed_origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -25,7 +29,7 @@ app.add_middleware(
 
 
 class AnalyzeRequest(BaseModel):
-    text: str = Field(..., description="Message, SMS, email body, or URL to inspect")
+    text: str = Field(..., max_length=25000, description="Message, SMS, email body, or URL to inspect")
     channel: str = Field(default="sms", description="sms | email | whatsapp | url")
     sender: Optional[str] = Field(default=None, description="Optional sender name/number/email")
     use_llm: bool = Field(default=True, description="Use Gemini zero-shot if GEMINI_API_KEY is available")
@@ -76,6 +80,7 @@ def analyze_endpoint(req: AnalyzeRequest):
         channel=req.channel,
         use_llm=req.use_llm,
         api_key_override=req.api_key,
+        sender=req.sender,
     )
     return {
         "sender": req.sender,
@@ -94,6 +99,7 @@ def analyze_batch_endpoint(req: BatchAnalyzeRequest):
             channel=item.channel,
             use_llm=item.use_llm,
             api_key_override=item.api_key,
+            sender=item.sender,
         )
         results.append({
             "sender": item.sender,

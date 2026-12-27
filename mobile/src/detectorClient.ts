@@ -36,13 +36,13 @@ const TEXT_RULES: Array<{
     reason: 'Pressures you to act quickly without verifying the sender.',
   },
   {
-    regex: /\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password))\b/gi,
+    regex: /\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password)|(?:reply|send|confirm)\s+(?:with\s+)?(?:your\s+)?(?:account\s+number|otp|pin|cvv|password))\b/gi,
     severity: 'high',
     category: 'Credential / OTP Theft',
     reason: 'Asks for sensitive OTP, PIN, or CVV—legitimate services never ask for these.',
   },
   {
-    regex: /\b((?:update|verify|complete|re-?activate)\s+(?:your\s+)?(?:kyc|pan|aadhaar|bank\s+details|billing|payment\s+info))\b/gi,
+    regex: /\b((?:update|verify|complete|re-?activate|re-?verification)\s+(?:your\s+)?(?:kyc|pan|aadhaar|bank\s+details|billing|payment\s+info)|requires\s+re-?verification)\b/gi,
     severity: 'high',
     category: 'KYC / Identity Phishing',
     reason: 'Common banking/wallet scam tricking users into entering KYC or card details.',
@@ -53,11 +53,29 @@ const TEXT_RULES: Array<{
     category: 'Too-Good-To-Be-True Lure',
     reason: 'Promises unexpected prizes or rewards to steal credentials or money.',
   },
+  {
+    regex: /(बंद\s*कर\s*दिया\s*जाएगा|खाता.*?(?:बंद|स्थगित)|ओटीपी\s*साझा|OTP\s*साझा|तुरंत\s*अपना\s*OTP)/gi,
+    severity: 'high',
+    category: 'Hindi Phishing Scam',
+    reason: 'Hindi scam pattern threatening account closure or requesting OTP/KYC.',
+  },
+  {
+    regex: /(ಖಾತೆ\s*ಸ್ಥಗಿತಗೊಂಡಿದೆ|OTP\s*ಹಂಚಿಕೊಳ್ಳಿ|ತಕ್ಷಣ\s*ನಿಮ್ಮ\s*OTP|ಬ್ಯಾಂಕ್\s*ಖಾತೆ.*?ಸ್ಥಗಿತ)/gi,
+    severity: 'high',
+    category: 'Kannada Phishing Scam',
+    reason: 'Kannada scam pattern claiming bank suspension or requesting OTP.',
+  },
+  {
+    regex: /\b(band\s+ho\s+jayega|kyc\s+(?:bhar|update\s+maadi)|otp\s+bhej|account\s+block\s+aagide)\b/gi,
+    severity: 'high',
+    category: 'Regional Scam Lure',
+    reason: 'Transliterated Hinglish/Kanglish scam requesting KYC update or OTP.',
+  },
 ];
 
 export function onDeviceAnalyze(text: string): AnalysisResult {
   const startMs = Date.now();
-  const clean = text.trim();
+  const clean = text.replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').normalize('NFKC').trim();
   if (!clean) {
     return {
       verdict: 'safe',
@@ -77,15 +95,16 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
   const urlsFound: string[] = [];
   const lower = clean.toLowerCase();
 
-  const urlRegex = /(https?:\/\/[^\s<>\"'\)\]]+|www\.[^\s<>\"'\)\]]+)/gi;
+  const urlRegex = /(https?:\/\/[^\s<>\"'\)\]]+|www\.[^\s<>\"'\)\]]+|\b(?:[a-z0-9-]+\.)+(?:com|net|org|in|xyz|top|tk|ml|ga|cf|gq|example|test|invalid)\/[^\s<>\"'\)\]]+)/gi;
   let urlMatch: RegExpExecArray | null;
   while ((urlMatch = urlRegex.exec(clean)) !== null) {
-    const url = urlMatch[0];
+    const url = urlMatch[0].replace(/[.,;"'>]+$/, '');
     urlsFound.push(url);
     const normalized = url.toLowerCase().startsWith('http') ? url : `http://${url}`;
     try {
       const parsed = new URL(normalized);
-      const host = parsed.hostname.toLowerCase();
+      let host = parsed.hostname.toLowerCase();
+      try { host = decodeURIComponent(host).toLowerCase(); } catch {}
       const parts = host.split('.');
       const regDomain = parts.length >= 2 ? parts.slice(-2).join('.') : host;
       let urlPts = 0;
@@ -93,11 +112,17 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
       let category = 'Suspicious Link';
       let severity: 'high' | 'medium' = 'medium';
 
-      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^\d{8,10}$/.test(host) || /^0x[0-9a-f]+(\.0x[0-9a-f]+){3}$/i.test(host) || /^0[0-7]+(\.0[0-7]+){3}$/.test(host)) {
         urlPts += 45;
         severity = 'high';
-        category = 'Raw IP URL';
-        reasons.push('Uses a raw IP address instead of a legitimate domain.');
+        category = 'Raw/Obfuscated IP URL';
+        reasons.push('Uses a raw or obfuscated IP address instead of a legitimate domain.');
+      }
+      if (/[\u0400-\u04ff]/.test(host) && /[a-z]/i.test(host)) {
+        urlPts += 45;
+        severity = 'high';
+        category = 'Unicode Homoglyph Domain';
+        reasons.push('Mixes Cyrillic and Latin characters to spoof a trusted brand.');
       }
       if (URL_SHORTENERS.has(host) || URL_SHORTENERS.has(regDomain)) {
         urlPts += 25;
@@ -151,6 +176,7 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
     }
   }
 
+  let urgencyCounted = false;
   for (const rule of TEXT_RULES) {
     rule.regex.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -159,6 +185,10 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
       const e = s + m[0].length;
       const overlaps = highlights.some((h) => !(e <= h.start || s >= h.end));
       if (!overlaps) {
+        if (rule.category === 'Artificial Urgency') {
+          if (urgencyCounted) continue;
+          urgencyCounted = true;
+        }
         score += rule.severity === 'high' ? 35 : 20;
         highlights.push({
           text: m[0],

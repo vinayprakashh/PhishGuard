@@ -2,9 +2,10 @@ import json
 import os
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, asdict
 from typing import List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 try:
     from google import genai
@@ -58,27 +59,45 @@ SAFE_OFFICIAL_DOMAINS = {
     "binance.com", "coinbase.com",
 }
 
+CYRILLIC_CONFUSABLES = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i",
+    "А": "a", "Е": "e", "О": "o", "Р": "p", "С": "c", "Х": "x", "У": "y", "І": "i",
+})
+
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
+
 PHISHING_PATTERNS = [
-    # Urgency / Fear
+    # Urgency & Fear
     (r"\b(account\s+(?:has\s+been\s+)?(?:suspended|blocked|locked|restricted|terminated|frozen))\b",
      "high", "Urgency & Fear", "Creates false panic about account suspension to rush you into clicking."),
     (r"\b(within\s+\d+\s+(?:hours?|hrs?|minutes?|mins?)|act\s+now|immediately|urgent\s+action|last\s+warning|final\s+notice)\b",
      "medium", "Artificial Urgency", "Pressures you to act quickly without verifying the sender."),
     (r"\b(legal\s+action|arrest\s+warrant|police\s+case|customs\s+seized|tax\s+penalty)\b",
      "high", "Intimidation Scam", "Uses fake legal or government threats to coerce payment or data."),
-    # Credential / OTP / KYC
-    (r"\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password)|do\s+not\s+share\s+with\s+anyone\s+except)\b",
-     "high", "Credential / OTP Theft", "Asks for sensitive OTP, PIN, or CVV—legitimate services never ask for these."),
-    (r"\b((?:update|verify|complete|re-?activate)\s+(?:your\s+)?(?:kyc|pan|aadhaar|bank\s+details|billing|payment\s+info))\b",
+    # Credential / OTP / KYC (including subtle re-verification & PIN requests)
+    (r"\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password)|(?:reply|send|confirm)\s+(?:with\s+)?(?:your\s+)?(?:account\s+number|otp|pin|cvv|password))\b",
+     "high", "Credential / OTP Theft", "Asks for sensitive OTP, PIN, or account credentials—legitimate services never ask for these."),
+    (r"\b((?:update|verify|complete|re-?activate|re-?verification)\s+(?:your\s+)?(?:kyc|pan|aadhaar|bank\s+details|billing|payment\s+info)|requires\s+re-?verification)\b",
      "high", "KYC / Identity Phishing", "Common banking/wallet scam tricking users into entering KYC or card details."),
     # Financial / Reward / Job Lures
     (r"\b(you\s+(?:have\s+)?won|claim\s+(?:your\s+)?(?:prize|reward|lottery|bonus|refund|cashback)|congratulations!?\s+you)\b",
      "high", "Too-Good-To-Be-True Lure", "Promises unexpected prizes, refunds, or rewards to steal credentials or fees."),
     (r"\b(earn\s+(?:rs\.?|inr|\$|usd)?\s*\d[\d,]*\s*(?:per\s+day|daily|weekly)|part[-\s]?time\s+job\s+offer)\b",
      "medium", "Task / Job Scam", "Classic advance-fee or Telegram/WhatsApp task-scam recruitment hook."),
+    # Multilingual & Transliterated Scam Signals (Hindi, Kannada, Hinglish, Kanglish)
+    (r"(बंद\s*कर\s*दिया\s*जाएगा|खाता.*?(?:बंद|स्थगित)|ओटीपी\s*साझा|OTP\s*साझा|तुरंत\s*अपना\s*OTP)",
+     "high", "Hindi Phishing Scam", "Hindi scam pattern threatening account closure or requesting OTP/KYC."),
+    (r"(ಖಾತೆ\s*ಸ್ಥಗಿತಗೊಂಡಿದೆ|OTP\s*ಹಂಚಿಕೊಳ್ಳಿ|ತಕ್ಷಣ\s*ನಿಮ್ಮ\s*OTP|ಬ್ಯಾಂಕ್\s*ಖಾತೆ.*?ಸ್ಥಗಿತ)",
+     "high", "Kannada Phishing Scam", "Kannada scam pattern claiming bank suspension or requesting OTP."),
+    (r"\b(band\s+ho\s+jayega|kyc\s+(?:bhar|update\s+maadi)|otp\s+bhej|account\s+block\s+aagide)\b",
+     "high", "Regional Scam Lure", "Transliterated Hinglish/Kanglish scam requesting KYC update or OTP."),
 ]
 
-URL_REGEX = re.compile(r"(https?://[^\s<>\"'\)\]]+|(?:www\.)[^\s<>\"'\)\]]+)", re.IGNORECASE)
+URL_REGEX = re.compile(
+    r"(https?://[^\s<>\"'\)\]]+|(?:www\.)[^\s<>\"'\)\]]+|"
+    r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|in|xyz|top|tk|ml|ga|cf|gq|example|test|invalid)/[^\s<>\"'\)\]]+)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -86,15 +105,15 @@ class HighlightSpan:
     text: str
     start: int
     end: int
-    severity: str  # "high" | "medium" | "low"
+    severity: str
     category: str
     reason: str
 
 
 @dataclass
 class AnalysisResult:
-    verdict: str  # "safe" | "suspicious" | "phishing"
-    risk_score: int  # 0-100
+    verdict: str
+    risk_score: int
     attack_type: str
     summary: str
     recommended_action: str
@@ -102,6 +121,12 @@ class AnalysisResult:
     urls_found: List[str]
     engine_used: str
     latency_ms: int
+
+
+def _normalize_text(text: str) -> str:
+    """Strip zero-width/invisible characters and apply NFKC normalization."""
+    stripped = ZERO_WIDTH_RE.sub("", text or "")
+    return unicodedata.normalize("NFKC", stripped)
 
 
 def _extract_registered_domain(netloc: str) -> str:
@@ -112,11 +137,30 @@ def _extract_registered_domain(netloc: str) -> str:
     return host
 
 
+def _is_nonstandard_ip(host: str) -> bool:
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+        return True
+    if re.fullmatch(r"\d{8,10}", host):  # Decimal integer IP
+        return True
+    if re.fullmatch(r"0x[0-9a-f]+(?:\.0x[0-9a-f]+){3}", host, re.IGNORECASE):  # Hex IP
+        return True
+    if re.fullmatch(r"0[0-7]+(?:\.0[0-7]+){3}", host):  # Octal IP
+        return True
+    return False
+
+
+def _has_cyrillic_or_mixed_homoglyph(host: str) -> bool:
+    has_cyrillic = any("\u0400" <= ch <= "\u04ff" for ch in host)
+    has_latin = any("a" <= ch.lower() <= "z" for ch in host)
+    return has_cyrillic and has_latin
+
+
 def _analyze_url(url: str, start: int, end: int, full_text: str) -> tuple[int, Optional[HighlightSpan]]:
     normalized = url if url.lower().startswith(("http://", "https://")) else f"http://{url}"
     parsed = urlparse(normalized)
-    host = (parsed.hostname or "").lower()
-    reg_domain = _extract_registered_domain(host)
+    raw_host = (parsed.hostname or "").lower()
+    decoded_host = unquote(raw_host).lower()
+    reg_domain = _extract_registered_domain(decoded_host)
     path_query = f"{parsed.path}?{parsed.query}".lower()
     text_lower = full_text.lower()
 
@@ -125,64 +169,95 @@ def _analyze_url(url: str, start: int, end: int, full_text: str) -> tuple[int, O
     severity = "medium"
     category = "Suspicious Link"
 
-    # 1. IP address URL
-    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+    # 1. Raw or obfuscated IP URL (dotted, decimal, hex, octal)
+    if _is_nonstandard_ip(decoded_host):
         score += 45
         severity = "high"
-        category = "Raw IP URL"
-        reasons.append("Uses a raw IP address instead of a legitimate domain name.")
+        category = "Raw/Obfuscated IP URL"
+        reasons.append("Uses a raw or obfuscated IP address instead of a legitimate domain name.")
 
-    # 2. Punycode / Homoglyph
-    if "xn--" in host:
-        score += 40
+    # 2. Cyrillic / Mixed-script Homoglyph or Brand-Spoofing Punycode
+    if _has_cyrillic_or_mixed_homoglyph(decoded_host):
+        score += 45
         severity = "high"
-        category = "Lookalike (IDN) Domain"
-        reasons.append("Uses Punycode characters that can visually spoof trusted brands.")
+        category = "Unicode Homoglyph Domain"
+        reasons.append("Mixes Cyrillic and Latin characters to visually spoof a trusted brand.")
+
+    if "xn--" in decoded_host:
+        try:
+            unicode_host = decoded_host.encode("ascii").decode("idna").lower()
+        except Exception:
+            unicode_host = decoded_host
+        norm_uni = unicode_host.replace("0", "o").replace("1", "l").replace("rn", "m")
+        if any(b in norm_uni or b in decoded_host or (len(b) >= 5 and b[:2] in norm_uni and b[-3:] in norm_uni) for b in IMPERSONATED_BRANDS):
+            score += 40
+            severity = "high"
+            category = "Lookalike (IDN) Domain"
+            reasons.append("Punycode IDN domain resembles a targeted brand.")
 
     # 3. URL Shortener
-    if host in URL_SHORTENERS or reg_domain in URL_SHORTENERS:
+    if decoded_host in URL_SHORTENERS or reg_domain in URL_SHORTENERS:
         score += 25
         category = "Hidden Shortened URL"
         reasons.append("Shortened link hides the real destination website.")
 
-    # 4. Trusted Infrastructure Abuse (fixes Zero-shot-phishing blind spot!)
-    if host in TRUSTED_CLOUD_HOSTS or reg_domain in {"forms.gle"}:
+    # 4. Trusted Infrastructure Abuse
+    if decoded_host in TRUSTED_CLOUD_HOSTS or reg_domain in {"forms.gle"}:
         credential_words = ("login", "password", "verify", "kyc", "otp", "bank", "suspend", "claim", "wallet")
         if any(w in text_lower or w in path_query for w in credential_words):
             score += 40
             severity = "high"
             category = "Abused Cloud Form/Doc"
-            reasons.append(f"Hosted on {host}, which attackers abuse to host fake login/KYC forms.")
+            reasons.append(f"Hosted on {decoded_host}, which attackers abuse to host fake login/KYC forms.")
 
     # 5. Suspicious TLD
-    if any(host.endswith(tld) for tld in SUSPICIOUS_TLDS):
+    if any(decoded_host.endswith(tld) for tld in SUSPICIOUS_TLDS):
         score += 25
         category = "High-Risk Domain TLD"
-        reasons.append("Uses a cheap/high-abuse top-level domain often seen in phishing.")
+        reasons.append("Uses a high-abuse top-level domain often seen in phishing.")
 
-    # 6. Brand impersonation & homoglyph lookalikes in non-official domain
-    norm_host = host.replace("0", "o").replace("1", "l").replace("rn", "m")
+    # 6. Brand impersonation & homoglyph lookalikes
+    latin_host = decoded_host.translate(CYRILLIC_CONFUSABLES)
+    norm_host = latin_host.replace("0", "o").replace("1", "l").replace("rn", "m")
     for brand in IMPERSONATED_BRANDS:
-        if (brand in host or brand in norm_host) and reg_domain not in SAFE_OFFICIAL_DOMAINS:
+        if (brand in latin_host or brand in norm_host) and reg_domain not in SAFE_OFFICIAL_DOMAINS:
             score += 42
             severity = "high"
             category = "Brand Impersonation URL"
-            reasons.append(f"Impersonates '{brand}' using an unofficial or lookalike domain ({host}).")
+            reasons.append(f"Impersonates '{brand}' using an unofficial or lookalike domain ({decoded_host}).")
             break
 
-    # 7. '@' credential/redirect obfuscation in URL
+    # 7. '@' credential/redirect obfuscation
     if "@" in url:
         score += 35
         severity = "high"
         category = "URL Redirect Trick"
         reasons.append("Uses '@' in the URL to mask the real destination domain.")
 
-    # 8. HTTP (unencrypted) with login/verify keywords
+    # 8. Open-redirect URL inside query parameters
+    qs = parse_qs(parsed.query)
+    for vals in qs.values():
+        for v in vals:
+            if re.match(r"https?://", v, re.IGNORECASE):
+                redir_host = _extract_registered_domain((urlparse(v).hostname or "").lower())
+                if redir_host and redir_host != reg_domain and redir_host not in SAFE_OFFICIAL_DOMAINS:
+                    score += 35
+                    severity = "high"
+                    category = "Open Redirect Chain"
+                    reasons.append(f"Redirects externally to an untrusted domain ({redir_host}).")
+                    break
+
+    # 9. HTTP (unencrypted) with login/verify keywords
     if normalized.startswith("http://") and any(k in path_query for k in ("login", "verify", "signin", "kyc", "bank")):
         score += 20
         reasons.append("Unencrypted HTTP link asking for sensitive verification.")
 
-    # 9. Legitimate official domain dampening (reduces false positives on real alerts)
+    # 10. Clean-looking auth/session endpoint on untrusted domain when paired with session/auth path
+    if score == 0 and "/session/auth" in path_query and reg_domain not in SAFE_OFFICIAL_DOMAINS:
+        score += 25
+        category = "Suspicious Auth Endpoint"
+        reasons.append("Generic session/auth endpoint on an unverified domain.")
+
     if reg_domain in SAFE_OFFICIAL_DOMAINS and score == 0:
         return 0, None
 
@@ -198,29 +273,134 @@ def _analyze_url(url: str, start: int, end: int, full_text: str) -> tuple[int, O
     return 0, None
 
 
-def heuristic_analyze(text: str) -> tuple[int, List[HighlightSpan], List[str], str]:
+def _analyze_sender_and_headers(sender: Optional[str], text: str) -> tuple[int, List[HighlightSpan]]:
+    extra_score = 0
+    spans: List[HighlightSpan] = []
+
+    if sender:
+        s_lower = sender.lower()
+        email_match = re.search(r"<([^>]+)>|([a-z0-9._%+-]+@[a-z0-9.-]+)", s_lower)
+        sender_domain = ""
+        if email_match:
+            addr = email_match.group(1) or email_match.group(2)
+            sender_domain = _extract_registered_domain(addr.split("@")[-1])
+        for brand in IMPERSONATED_BRANDS:
+            if brand in s_lower and sender_domain and sender_domain not in SAFE_OFFICIAL_DOMAINS:
+                extra_score += 45
+                spans.append(HighlightSpan(
+                    text=sender,
+                    start=0,
+                    end=0,
+                    severity="high",
+                    category="Spoofed Sender Name",
+                    reason=f"Sender display name mentions '{brand}' but originates from '{sender_domain}'.",
+                ))
+                break
+
+    from_m = re.search(r"^From:\s*.*?@([a-z0-9.-]+)", text, re.IGNORECASE | re.MULTILINE)
+    reply_m = re.search(r"^Reply-To:\s*.*?@([a-z0-9.-]+)", text, re.IGNORECASE | re.MULTILINE)
+    if from_m and reply_m:
+        from_dom = _extract_registered_domain(from_m.group(1))
+        reply_dom = _extract_registered_domain(reply_m.group(1))
+        if from_dom != reply_dom:
+            extra_score += 40
+            spans.append(HighlightSpan(
+                text=reply_m.group(0),
+                start=reply_m.start(),
+                end=reply_m.end(),
+                severity="high",
+                category="Reply-To Mismatch",
+                reason=f"Replies go to '{reply_dom}' instead of sender domain '{from_dom}'.",
+            ))
+
+    return extra_score, spans
+
+
+def _analyze_html_tricks(text: str) -> tuple[int, List[HighlightSpan]]:
+    extra_score = 0
+    spans: List[HighlightSpan] = []
+
+    # Anchor href vs visible link text mismatch
+    for m in re.finditer(r'<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', text, re.IGNORECASE | re.DOTALL):
+        href, visible = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if re.match(r"https?://", visible, re.IGNORECASE):
+            href_dom = _extract_registered_domain((urlparse(href).hostname or "").lower())
+            vis_dom = _extract_registered_domain((urlparse(visible).hostname or "").lower())
+            if href_dom and vis_dom and href_dom != vis_dom:
+                extra_score += 45
+                spans.append(HighlightSpan(
+                    text=m.group(0),
+                    start=m.start(),
+                    end=m.end(),
+                    severity="high",
+                    category="HTML Link-Text Mismatch",
+                    reason=f"Link displays '{vis_dom}' but actually points to '{href_dom}'.",
+                ))
+
+    # Hidden HTML text evasion
+    if re.search(r"display\s*:\s*none|font-size\s*:\s*0|visibility\s*:\s*hidden", text, re.IGNORECASE):
+        extra_score += 30
+        spans.append(HighlightSpan(
+            text="hidden HTML styling",
+            start=0,
+            end=0,
+            severity="medium",
+            category="Hidden HTML Evasion",
+            reason="Contains hidden HTML text commonly used to evade spam/phishing filters.",
+        ))
+
+    # Image-only HTML email
+    if re.search(r"<img\s+", text, re.IGNORECASE):
+        visible_plain = re.sub(r"<[^>]+>", "", text).strip()
+        if len(visible_plain) < 20:
+            extra_score += 30
+            spans.append(HighlightSpan(
+                text="<img ...>",
+                start=0,
+                end=0,
+                severity="medium",
+                category="Image-Only Email",
+                reason="Image-only email with almost no readable text—common tactic to bypass text scanners.",
+            ))
+
+    return extra_score, spans
+
+
+def heuristic_analyze(text: str, sender: Optional[str] = None) -> tuple[int, List[HighlightSpan], List[str], str]:
     score = 0
     highlights: List[HighlightSpan] = []
     urls_found: List[str] = []
     attack_types: List[str] = []
 
-    # Check URLs
+    sender_score, sender_spans = _analyze_sender_and_headers(sender, text)
+    score += sender_score
+    highlights.extend(sender_spans)
+    attack_types.extend(s.category for s in sender_spans)
+
+    html_score, html_spans = _analyze_html_tricks(text)
+    score += html_score
+    highlights.extend(html_spans)
+    attack_types.extend(s.category for s in html_spans)
+
     for match in URL_REGEX.finditer(text):
-        url = match.group(0)
+        url = match.group(0).rstrip(".,;\"'>")
         urls_found.append(url)
-        url_score, span = _analyze_url(url, match.start(), match.end(), text)
+        url_score, span = _analyze_url(url, match.start(), match.start() + len(url), text)
         score += url_score
         if span:
             highlights.append(span)
             attack_types.append(span.category)
 
-    # Check social engineering / phishing text patterns
+    urgency_counted = False
     for pattern, severity, category, reason in PHISHING_PATTERNS:
         for match in re.finditer(pattern, text, re.IGNORECASE):
-            # Avoid overlapping spans
             s, e = match.start(), match.end()
-            if any(not (e <= h.start or s >= h.end) for h in highlights):
+            if any(not (e <= h.start or s >= h.end) for h in highlights if h.end > h.start):
                 continue
+            if category == "Artificial Urgency":
+                if urgency_counted:
+                    continue
+                urgency_counted = True
             pts = 35 if severity == "high" else 20
             score += pts
             highlights.append(
@@ -246,10 +426,10 @@ def _call_gemini_zero_shot(text: str, channel: str, api_key: str) -> Optional[di
 
     client = genai.Client(api_key=api_key)
     prompt = f"""
-You are PhishGuard, a real-time mobile cybersecurity assistant (like Grammarly, but for phishing & scam detection).
+You are VerifyPoint, a real-time mobile cybersecurity assistant (like Grammarly, but for phishing & scam detection).
 Analyze this incoming {channel} message/content and detect if it is phishing, a scam, or safe.
 
-IMPORTANT RULES (from Zero-Shot Phishing research):
+IMPORTANT RULES:
 1. Do NOT blindly trust `docs.google.com`, `drive.google.com`, `forms.gle`, `script.google.com`, `forms.office.com`, or `sharepoint.com`. If they ask for credentials, KYC, OTP, or payments, classify as phishing.
 2. Separate `Registered Domain` from `Subdomain/Path`. Do NOT flag legitimate domains merely for having words like `invoice` or `login` in the path.
 
@@ -260,7 +440,7 @@ Respond ONLY with valid JSON:
 {{
   "verdict": "safe" | "suspicious" | "phishing",
   "risk_score": <integer 0-100>,
-  "attack_type": "<short label, e.g. Credential Harvesting, KYC Scam, OTP Hijack, Brand Impersonation, or Safe>",
+  "attack_type": "<short label>",
   "summary": "<1 concise sentence explaining why>",
   "recommended_action": "<1 short actionable tip for the mobile user>"
 }}
@@ -289,9 +469,10 @@ def analyze_message(
     channel: str = "sms",
     use_llm: bool = True,
     api_key_override: Optional[str] = None,
+    sender: Optional[str] = None,
 ) -> AnalysisResult:
     t0 = time.perf_counter()
-    clean_text = (text or "").strip()
+    clean_text = _normalize_text(text).strip()
     if not clean_text:
         return AnalysisResult(
             verdict="safe",
@@ -305,7 +486,7 @@ def analyze_message(
             latency_ms=0,
         )
 
-    h_score, highlights, urls_found, h_attack = heuristic_analyze(clean_text)
+    h_score, highlights, urls_found, h_attack = heuristic_analyze(clean_text, sender=sender)
 
     api_key = api_key_override or os.getenv("GEMINI_API_KEY", "").strip()
     llm_data = _call_gemini_zero_shot(clean_text, channel, api_key) if (use_llm and api_key) else None
@@ -419,7 +600,7 @@ Respond ONLY with valid JSON:
                 raw = re.sub(r"^```(?:json)?\s*", "", raw)
                 raw = re.sub(r"\s*```$", "", raw)
             data = json.loads(raw)
-            extracted = str(data.get("extracted_text", "")).strip()
+            extracted = _normalize_text(str(data.get("extracted_text", ""))).strip()
             h_score, highlights, urls_found, h_attack = heuristic_analyze(extracted)
             llm_score = int(data.get("risk_score", h_score))
             final_score = max(h_score, llm_score) if h_score >= 40 else llm_score
