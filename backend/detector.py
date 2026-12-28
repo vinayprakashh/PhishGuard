@@ -68,17 +68,32 @@ ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 
 PHISHING_PATTERNS = [
     # Urgency & Fear
-    (r"\b(account\s+(?:has\s+been\s+)?(?:suspended|blocked|locked|restricted|terminated|frozen))\b",
-     "high", "Urgency & Fear", "Creates false panic about account suspension to rush you into clicking."),
+    (r"\b(account\s+(?:has\s+been\s+|will\s+be\s+)?(?:suspended|blocked|locked|restricted|terminated|frozen))\b",
+     "high", "Urgency & Fear", "Threatens account suspension or blocking to rush you into acting."),
     (r"\b(within\s+\d+\s+(?:hours?|hrs?|minutes?|mins?)|act\s+now|immediately|urgent\s+action|last\s+warning|final\s+notice)\b",
      "medium", "Artificial Urgency", "Pressures you to act quickly without verifying the sender."),
+    (r"\b(today|asap|right\s+now)\b",
+     "low", "Weak Urgency", "Mild time-pressure cue ('today' / 'ASAP')."),
     (r"\b(legal\s+action|arrest\s+warrant|police\s+case|customs\s+seized|tax\s+penalty)\b",
      "high", "Intimidation Scam", "Uses fake legal or government threats to coerce payment or data."),
-    # Credential / OTP / KYC (including subtle re-verification & PIN requests)
-    (r"\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password)|(?:reply|send|confirm)\s+(?:with\s+)?(?:your\s+)?(?:account\s+number|otp|pin|cvv|password))\b",
+    # Credential / OTP / KYC (safe-OTP 'do not share' is excluded in heuristic_analyze)
+    (r"\b((?:share|send|provide|enter|confirm|reply\s+with)\s+(?:your\s+|me\s+)?(?:account\s+number|otp|pin|cvv|password))\b",
      "high", "Credential / OTP Theft", "Asks for sensitive OTP, PIN, or account credentials—legitimate services never ask for these."),
     (r"\b((?:update|verify|complete|re-?activate|re-?verification)\s+(?:your\s+)?(?:kyc|pan|aadhaar|bank\s+details|billing|payment\s+info)|requires\s+re-?verification)\b",
      "high", "KYC / Identity Phishing", "Common banking/wallet scam tricking users into entering KYC or card details."),
+    # Gift Card & Payment Requests (Social Engineering without URLs)
+    (r"\b(send\s+(?:me\s+)?(?:the\s+)?(?:gift\s+card\s+)?codes?|gift\s+card\s+codes?)\b",
+     "high", "Gift Card Code Request", "Asking for gift card codes is a classic, irreversible scam tactic."),
+    (r"\b((?:buy|purchase|get|send|transfer)\s+(?:\d+\s+)?(?:gift\s+cards?|vouchers?|itunes|google\s+play|amazon\s+pay)|(?:send|transfer)\s+(?:me\s+)?(?:rs\.?|inr|₹|\$|usd)\s*[\d,]+|upi\s+(?:id|transfer|payment)|bank\s+transfer|bitcoin|usdt|crypto)\b",
+     "medium", "Payment Request", "Requests money, gift cards, vouchers, UPI, bank transfer, or crypto."),
+    # Impersonation (Manager, CEO, Family New Number, Bank, Govt, Delivery)
+    (r"\b(your\s+(?:manager|boss|ceo|director)|new\s+number|lost\s+my\s+phone|hi\s+(?:mum|mom|dad)|(?:from|this\s+is)\s+(?:the\s+)?(?:ceo|manager|bank\s+security|customs|fedex|dhl|income\s+tax))\b",
+     "medium", "Impersonation", "Claims authority (manager/CEO/bank/govt) or a family member with a new number."),
+    # Blocking Verification & Secrecy
+    (r"\b(can'?t\s+talk|cannot\s+talk|unable\s+to\s+talk|keep\s+(?:this|it)\s+confidential|don'?t\s+tell\s+anyone|do\s+not\s+tell\s+anyone|between\s+us)\b",
+     "medium", "Verification Blocker", "Discourages calling or checking with others to confirm the request."),
+    (r"\b(in\s+a\s+meeting)\b",
+     "low", "Meeting Excuse", "Mentions being in a meeting (harmless alone, risky when paired with payment requests)."),
     # Financial / Reward / Job Lures
     (r"\b(you\s+(?:have\s+)?won|claim\s+(?:your\s+)?(?:prize|reward|lottery|bonus|refund|cashback)|congratulations!?\s+you)\b",
      "high", "Too-Good-To-Be-True Lure", "Promises unexpected prizes, refunds, or rewards to steal credentials or fees."),
@@ -391,17 +406,32 @@ def heuristic_analyze(text: str, sender: Optional[str] = None) -> tuple[int, Lis
             highlights.append(span)
             attack_types.append(span.category)
 
+    safe_otp_warning = bool(re.search(r"\b(?:do\s+not|don'?t|never)\s+share\b", text, re.IGNORECASE))
     urgency_counted = False
+
     for pattern, severity, category, reason in PHISHING_PATTERNS:
         for match in re.finditer(pattern, text, re.IGNORECASE):
             s, e = match.start(), match.end()
+            if category == "Credential / OTP Theft" and safe_otp_warning:
+                continue
             if any(not (e <= h.start or s >= h.end) for h in highlights if h.end > h.start):
                 continue
             if category == "Artificial Urgency":
                 if urgency_counted:
                     continue
                 urgency_counted = True
-            pts = 35 if severity == "high" else 20
+
+            if category == "Gift Card Code Request":
+                pts = 70
+            elif severity == "high":
+                pts = 35
+            elif category in ("Payment Request", "Impersonation", "Verification Blocker"):
+                pts = 20
+            elif category in ("Weak Urgency", "Meeting Excuse"):
+                pts = 8
+            else:
+                pts = 20
+
             score += pts
             highlights.append(
                 HighlightSpan(
@@ -415,8 +445,20 @@ def heuristic_analyze(text: str, sender: Optional[str] = None) -> tuple[int, Lis
             )
             attack_types.append(category)
 
+    # Combination scoring: payment or credential request + (impersonation, secrecy/blocker, or urgency) => >= 75
+    has_payment_or_cred = any(
+        c in ("Payment Request", "Gift Card Code Request", "Credential / OTP Theft", "KYC / Identity Phishing")
+        for c in attack_types
+    )
+    has_social_context = any(
+        c in ("Impersonation", "Verification Blocker", "Meeting Excuse", "Urgency & Fear", "Artificial Urgency", "Weak Urgency")
+        for c in attack_types
+    )
+    if has_payment_or_cred and has_social_context:
+        score = max(score, 78)
+
     score = min(100, score)
-    primary_attack = attack_types[0] if attack_types else "Safe"
+    primary_attack = attack_types[0] if attack_types else "No Known Warning Signs"
     return score, highlights, urls_found, primary_attack
 
 
@@ -511,18 +553,24 @@ def analyze_message(
         engine_used = f"hybrid ({llm_data.get('_model', 'gemini')} + heuristic)"
     else:
         final_score = h_score
+        signal_names = list(dict.fromkeys(h.category for h in highlights))
+        signal_list = ", ".join(signal_names)
         if final_score >= 60:
             verdict = "phishing"
-            summary = f"High-risk {h_attack.lower()} detected. Contains deceptive urgency or malicious link patterns."
-            recommended_action = "Do NOT tap the link or reply with OTP/PIN. Block this sender immediately."
+            summary = f"High-risk signals detected: {signal_list}."
+            recommended_action = "Do NOT pay, send codes, click links, or share OTP/PIN. Verify independently via a known number."
         elif final_score >= 25:
             verdict = "suspicious"
-            summary = f"Suspicious {h_attack.lower()} pattern found. Proceed with caution."
-            recommended_action = "Verify independently via the official app or website before taking action."
+            summary = f"Warning signs detected: {signal_list}."
+            recommended_action = "Verify independently via the official app or a trusted channel before acting."
+        elif signal_names:
+            verdict = "safe"
+            summary = f"Low-risk signals only ({signal_list}); no strong scam combination detected."
+            recommended_action = "Still verify unexpected requests through an official channel."
         else:
             verdict = "safe"
-            summary = "No phishing links or social engineering tricks detected."
-            recommended_action = "Looks safe, though always stay alert for unexpected requests."
+            summary = "No known warning signs found."
+            recommended_action = "Always stay alert for unexpected requests, even when no known warning signs are found."
         attack_type = h_attack
         engine_used = "heuristic-fastpath"
 

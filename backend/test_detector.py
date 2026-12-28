@@ -62,3 +62,55 @@ def test_lookalike_homoglyph_and_image_fallback():
     )
     assert img_resp.status_code == 200
     assert "needs_client_ocr" in img_resp.json()
+
+
+def test_social_engineering_scams_and_safe_messages():
+    # 1. Gift card manager scam (no URL)
+    gift = analyze_message(
+        "Hi, I'm in a meeting and can't talk. Please buy 5 gift cards and send me the codes. Your manager",
+        channel="email",
+        use_llm=False,
+    )
+    assert gift.verdict == "phishing"
+    assert gift.risk_score >= 75
+
+    # 2. "Hi Mum, new number, send ₹15,000"
+    mum = analyze_message(
+        "Hi Mum, this is my new number. Please send ₹15,000 urgently today.",
+        channel="whatsapp",
+        use_llm=False,
+    )
+    assert mum.verdict == "phishing"
+    assert mum.risk_score >= 75
+
+    # 3. Fake KYC SMS
+    kyc = analyze_message(
+        "Dear customer, your bank account will be blocked today. Update your KYC immediately.",
+        channel="sms",
+        use_llm=False,
+    )
+    assert kyc.verdict == "phishing"
+    assert kyc.risk_score >= 75
+
+    # 4. Genuine OTP with "do not share"
+    otp = analyze_message(
+        "Your OTP for netbanking login is 482910. Valid for 5 minutes. Do NOT share this OTP with anyone.",
+        channel="sms",
+        use_llm=False,
+    )
+    assert otp.verdict == "safe"
+    assert otp.risk_score < 25
+
+    # 5. Normal team lunch email
+    lunch = analyze_message(
+        "Hi team, I'm in a meeting right now. Let's have team lunch at 1 PM today.",
+        channel="email",
+        use_llm=False,
+    )
+    assert lunch.verdict == "safe"
+    assert lunch.risk_score < 25
+
+    # 6. Nothing matches => "No known warning signs found."
+    plain = analyze_message("Hello, see you at the library at 4 PM.", channel="sms", use_llm=False)
+    assert plain.risk_score == 0
+    assert "No known warning signs found" in plain.summary

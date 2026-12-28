@@ -14,7 +14,7 @@ export const RiskGauge: React.FC<Props> = React.memo(({ score, verdict, attackTy
       ? { bar: '#DC2626', bg: '#FEF2F2', border: '#FECACA', text: '#991B1B', label: 'PHISHING' }
       : verdict === 'suspicious'
       ? { bar: '#D97706', bg: '#FFFBEB', border: '#FDE68A', text: '#92400E', label: 'SUSPICIOUS' }
-      : { bar: '#16A34A', bg: '#F0FDF4', border: '#BBF7D0', text: '#166534', label: 'SAFE' };
+      : { bar: '#16A34A', bg: '#F0FDF4', border: '#BBF7D0', text: '#166534', label: 'NO KNOWN WARNING SIGNS' };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.bg, borderColor: palette.border }]}>

@@ -203,9 +203,9 @@
       "sender": "BANK-SMS",
       "input": "Dear customer, your netbanking profile requires re-verification today: portal-verify.example/auth",
       "expected": "phishing",
-      "predicted_verdict": "suspicious",
-      "risk_score": 35,
-      "attack_type": "KYC / Identity Phishing",
+      "predicted_verdict": "phishing",
+      "risk_score": 78,
+      "attack_type": "Weak Urgency",
       "passed": true,
       "reason": "Bare domain without http:// or www. combined with subtle re-verification lure."
     },
@@ -218,7 +218,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Genuine bank OTP message explicitly warning user NOT to share OTP."
     },
@@ -231,7 +231,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Legitimate password reset email on official domain with long tracking query parameters."
     },
@@ -244,7 +244,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Long legitimate e-commerce invoice URL with hyphenated domain and tracking params."
     },
@@ -257,7 +257,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Legitimate login page on a hyphenated non-brand domain."
     },
@@ -270,7 +270,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Legitimate internationalized domain name (IDN) without brand spoofing."
     },
@@ -309,7 +309,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Legitimate delivery SMS referencing official amazon.in domain."
     },
@@ -322,7 +322,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Legitimate Punycode domain (bücher.example) with no brand impersonation."
     },
@@ -478,7 +478,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Benign Kannada message asking to meet tomorrow at 10 AM."
     },
@@ -491,7 +491,7 @@
       "expected": "safe",
       "predicted_verdict": "safe",
       "risk_score": 0,
-      "attack_type": "Safe",
+      "attack_type": "No Known Warning Signs",
       "passed": true,
       "reason": "Benign Hindi message."
     }

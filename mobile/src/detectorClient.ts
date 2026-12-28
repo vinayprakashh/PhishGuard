@@ -19,15 +19,15 @@ const SAFE_DOMAINS = new Set([
 
 const TEXT_RULES: Array<{
   regex: RegExp;
-  severity: 'high' | 'medium';
+  severity: 'high' | 'medium' | 'low';
   category: string;
   reason: string;
 }> = [
   {
-    regex: /\b(account\s+(?:has\s+been\s+)?(?:suspended|blocked|locked|restricted|terminated|frozen))\b/gi,
+    regex: /\b(account\s+(?:has\s+been\s+|will\s+be\s+)?(?:suspended|blocked|locked|restricted|terminated|frozen))\b/gi,
     severity: 'high',
     category: 'Urgency & Fear',
-    reason: 'Creates false panic about account suspension to rush you into clicking.',
+    reason: 'Threatens account suspension or blocking to rush you into acting.',
   },
   {
     regex: /\b(within\s+\d+\s+(?:hours?|hrs?|minutes?|mins?)|act\s+now|immediately|urgent\s+action|last\s+warning|final\s+notice)\b/gi,
@@ -36,7 +36,13 @@ const TEXT_RULES: Array<{
     reason: 'Pressures you to act quickly without verifying the sender.',
   },
   {
-    regex: /\b(share\s+(?:your\s+)?(?:otp|pin|cvv|password)|(?:reply|send|confirm)\s+(?:with\s+)?(?:your\s+)?(?:account\s+number|otp|pin|cvv|password))\b/gi,
+    regex: /\b(today|asap|right\s+now)\b/gi,
+    severity: 'low',
+    category: 'Weak Urgency',
+    reason: "Mild time-pressure cue ('today' / 'ASAP').",
+  },
+  {
+    regex: /\b((?:share|send|provide|enter|confirm|reply\s+with)\s+(?:your\s+|me\s+)?(?:account\s+number|otp|pin|cvv|password))\b/gi,
     severity: 'high',
     category: 'Credential / OTP Theft',
     reason: 'Asks for sensitive OTP, PIN, or CVV—legitimate services never ask for these.',
@@ -46,6 +52,36 @@ const TEXT_RULES: Array<{
     severity: 'high',
     category: 'KYC / Identity Phishing',
     reason: 'Common banking/wallet scam tricking users into entering KYC or card details.',
+  },
+  {
+    regex: /\b(send\s+(?:me\s+)?(?:the\s+)?(?:gift\s+card\s+)?codes?|gift\s+card\s+codes?)\b/gi,
+    severity: 'high',
+    category: 'Gift Card Code Request',
+    reason: 'Asking for gift card codes is a classic, irreversible scam tactic.',
+  },
+  {
+    regex: /\b((?:buy|purchase|get|send|transfer)\s+(?:\d+\s+)?(?:gift\s+cards?|vouchers?|itunes|google\s+play|amazon\s+pay)|(?:send|transfer)\s+(?:me\s+)?(?:rs\.?|inr|₹|\$|usd)\s*[\d,]+|upi\s+(?:id|transfer|payment)|bank\s+transfer|bitcoin|usdt|crypto)\b/gi,
+    severity: 'medium',
+    category: 'Payment Request',
+    reason: 'Requests money, gift cards, vouchers, UPI, bank transfer, or crypto.',
+  },
+  {
+    regex: /\b(your\s+(?:manager|boss|ceo|director)|new\s+number|lost\s+my\s+phone|hi\s+(?:mum|mom|dad)|(?:from|this\s+is)\s+(?:the\s+)?(?:ceo|manager|bank\s+security|customs|fedex|dhl|income\s+tax))\b/gi,
+    severity: 'medium',
+    category: 'Impersonation',
+    reason: 'Claims authority (manager/CEO/bank/govt) or a family member with a new number.',
+  },
+  {
+    regex: /\b(can'?t\s+talk|cannot\s+talk|unable\s+to\s+talk|keep\s+(?:this|it)\s+confidential|don'?t\s+tell\s+anyone|do\s+not\s+tell\s+anyone|between\s+us)\b/gi,
+    severity: 'medium',
+    category: 'Verification Blocker',
+    reason: 'Discourages calling or checking with others to confirm the request.',
+  },
+  {
+    regex: /\b(in\s+a\s+meeting)\b/gi,
+    severity: 'low',
+    category: 'Meeting Excuse',
+    reason: 'Mentions being in a meeting (harmless alone, risky when paired with payment requests).',
   },
   {
     regex: /\b(you\s+(?:have\s+)?won|claim\s+(?:your\s+)?(?:prize|reward|lottery|bonus|refund|cashback)|congratulations!?\s+you)\b/gi,
@@ -176,11 +212,13 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
     }
   }
 
+  const safeOtpWarning = /\b(?:do\s+not|don'?t|never)\s+share\b/i.test(clean);
   let urgencyCounted = false;
   for (const rule of TEXT_RULES) {
     rule.regex.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = rule.regex.exec(clean)) !== null) {
+      if (rule.category === 'Credential / OTP Theft' && safeOtpWarning) continue;
       const s = m.index;
       const e = s + m[0].length;
       const overlaps = highlights.some((h) => !(e <= h.start || s >= h.end));
@@ -189,7 +227,12 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
           if (urgencyCounted) continue;
           urgencyCounted = true;
         }
-        score += rule.severity === 'high' ? 35 : 20;
+        let pts = 20;
+        if (rule.category === 'Gift Card Code Request') pts = 70;
+        else if (rule.severity === 'high') pts = 35;
+        else if (rule.category === 'Weak Urgency' || rule.category === 'Meeting Excuse') pts = 8;
+
+        score += pts;
         highlights.push({
           text: m[0],
           start: s,
@@ -202,27 +245,43 @@ export function onDeviceAnalyze(text: string): AnalysisResult {
     }
   }
 
+  const cats = highlights.map((h) => h.category);
+  const hasPayOrCred = cats.some((c) =>
+    ['Payment Request', 'Gift Card Code Request', 'Credential / OTP Theft', 'KYC / Identity Phishing'].includes(c)
+  );
+  const hasSocial = cats.some((c) =>
+    ['Impersonation', 'Verification Blocker', 'Meeting Excuse', 'Urgency & Fear', 'Artificial Urgency', 'Weak Urgency'].includes(c)
+  );
+  if (hasPayOrCred && hasSocial) {
+    score = Math.max(score, 78);
+  }
+
   score = Math.min(100, score);
   highlights.sort((a, b) => a.start - b.start);
 
+  const uniqueSignals = Array.from(new Set(highlights.map((h) => h.category)));
+  const signalList = uniqueSignals.join(', ');
+
   let verdict: Verdict = 'safe';
-  let summary = 'No phishing links or social engineering tricks detected.';
-  let recommended_action = 'Looks safe, though always verify unexpected requests.';
+  let summary = 'No known warning signs found.';
+  let recommended_action = 'Always stay alert for unexpected requests, even when no known warning signs are found.';
 
   if (score >= 60) {
     verdict = 'phishing';
-    summary = `High-risk ${highlights[0]?.category.toLowerCase() ?? 'phishing'} detected in this message.`;
-    recommended_action = 'Do NOT tap the link or share OTP/PIN. Block this sender immediately.';
+    summary = `High-risk signals detected: ${signalList}.`;
+    recommended_action = 'Do NOT pay, send codes, click links, or share OTP/PIN. Verify independently via a known number.';
   } else if (score >= 25) {
     verdict = 'suspicious';
-    summary = `Suspicious ${highlights[0]?.category.toLowerCase() ?? 'pattern'} found. Proceed with caution.`;
-    recommended_action = 'Verify independently using the official app before taking action.';
+    summary = `Warning signs detected: ${signalList}.`;
+    recommended_action = 'Verify independently using the official app or a trusted channel before acting.';
+  } else if (uniqueSignals.length > 0) {
+    summary = `Low-risk signals only (${signalList}); no strong scam combination detected.`;
   }
 
   return {
     verdict,
     risk_score: score,
-    attack_type: highlights[0]?.category ?? 'Safe',
+    attack_type: highlights[0]?.category ?? 'No Known Warning Signs',
     summary,
     recommended_action,
     highlights,
